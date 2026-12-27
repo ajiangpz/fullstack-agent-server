@@ -1,16 +1,16 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment */
-import type { Job } from 'bullmq';
+import { DelayedError, type Job } from 'bullmq';
 import { ConversationContextService } from '../conversations/conversation-context.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AgentService } from './agent.service';
 import { AI_TASK_JOB } from './ai-task.constants';
 import { AiTaskProcessor } from './ai-task.processor';
 import { AgentStepService } from './agent-step.service';
-import { TaskLeaseService } from './task-lease.service';
+import { LeaseLostError, TaskLeaseService } from './task-lease.service';
 
 describe('AiTaskProcessor', () => {
   const prisma = {
-    aiTask: { findFirstOrThrow: jest.fn() },
+    aiTask: { findFirstOrThrow: jest.fn(), findUnique: jest.fn() },
   };
   const agent = { run: jest.fn() };
   const agentSteps = { failTask: jest.fn() };
@@ -24,6 +24,7 @@ describe('AiTaskProcessor', () => {
       data: { taskId: 'task-1' },
       attemptsMade,
       opts: { attempts: 3 },
+      moveToDelayed: jest.fn().mockResolvedValue(undefined),
     }) as Job<{ taskId: string }, void, string>;
 
   beforeEach(() => {
@@ -75,11 +76,78 @@ describe('AiTaskProcessor', () => {
     );
   });
 
-  it('does nothing when another worker claimed the task', async () => {
+  it('acknowledges an already-completed task without running again', async () => {
     leases.acquire.mockResolvedValue(null);
+    prisma.aiTask.findUnique.mockResolvedValue({ status: 'COMPLETED' });
     await processor.process(createJob());
     expect(agent.run).not.toHaveBeenCalled();
     expect(conversationContext.buildForTask).not.toHaveBeenCalled();
+  });
+
+  it('defers stalled redelivery until the DB lease expires, then executes once', async () => {
+    const expiresAt = new Date(Date.now() + 120_000);
+    const job = createJob();
+    leases.acquire
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ taskId: 'task-1', token: 'new-lease' });
+    prisma.aiTask.findUnique.mockResolvedValue({
+      status: 'PROCESSING',
+      leaseExpiresAt: expiresAt,
+    });
+    await expect(processor.process(job, 'bull-lock')).rejects.toBeInstanceOf(
+      DelayedError,
+    );
+    expect(job.moveToDelayed).toHaveBeenCalledWith(
+      expiresAt.getTime() + 100,
+      'bull-lock',
+    );
+    expect(agent.run).not.toHaveBeenCalled();
+    expect(agentSteps.failTask).not.toHaveBeenCalled();
+
+    // Simulate queue redelivery after the durable lease expires.
+    prisma.aiTask.findFirstOrThrow.mockResolvedValue({ owner: { id: 7 } });
+    conversationContext.buildForTask.mockResolvedValue([]);
+    agent.run.mockResolvedValue(undefined);
+    await processor.process(job, 'bull-lock-2');
+    expect(agent.run).toHaveBeenCalledTimes(1);
+    expect(agent.run).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        leaseToken: 'new-lease',
+      }),
+    );
+  });
+
+  it('defers an aborted stale worker while a durable task is unfinished', async () => {
+    leases.acquire.mockResolvedValue({ taskId: 'task-1', token: 'old-lease' });
+    prisma.aiTask.findFirstOrThrow.mockResolvedValue({ owner: { id: 7 } });
+    conversationContext.buildForTask.mockResolvedValue([]);
+    agent.run.mockRejectedValue(new LeaseLostError());
+    prisma.aiTask.findUnique.mockResolvedValue({
+      status: 'PENDING',
+      leaseExpiresAt: null,
+    });
+    const job = createJob();
+    await expect(processor.process(job, 'bull-lock')).rejects.toBeInstanceOf(
+      DelayedError,
+    );
+    expect(job.moveToDelayed).toHaveBeenCalledWith(
+      expect.any(Number),
+      'bull-lock',
+    );
+    expect(agentSteps.failTask).not.toHaveBeenCalled();
+  });
+
+  it('does not consume normal retries if a stale worker discovers a terminal task', async () => {
+    leases.acquire.mockResolvedValue({ taskId: 'task-1', token: 'old-lease' });
+    prisma.aiTask.findFirstOrThrow.mockResolvedValue({ owner: { id: 7 } });
+    conversationContext.buildForTask.mockResolvedValue([]);
+    agent.run.mockRejectedValue(new LeaseLostError());
+    prisma.aiTask.findUnique.mockResolvedValue({ status: 'FAILED' });
+    const job = createJob();
+    await processor.process(job, 'bull-lock');
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(agentSteps.failTask).not.toHaveBeenCalled();
   });
 
   it('marks final task failure and rethrows agent errors', async () => {

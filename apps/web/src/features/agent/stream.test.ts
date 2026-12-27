@@ -125,3 +125,58 @@ describe('extractAnswerDelta', () => {
     ).toBeNull();
   });
 });
+
+describe('snapshot reconciliation', () => {
+  it('does not regress a completed task when an earlier GET or buffered SSE snapshot arrives', () => {
+    const completed: AiTask = {
+      ...task,
+      status: 'COMPLETED',
+      result: '{"answer":"final answer","keyPoints":[]}',
+      updatedAt: '2026-09-18T06:00:02.000Z',
+    };
+    expect(
+      reduceAiTaskStreamEvent(completed, {
+        taskId: task.id,
+        type: 'snapshot',
+        data: task,
+        emittedAt: 'now',
+      }),
+    ).toBe(completed);
+    expect(
+      reduceAiTaskStreamEvent(completed, {
+        taskId: task.id,
+        type: 'task.updated',
+        data: { status: 'PROCESSING' },
+        emittedAt: 'now',
+      }),
+    ).toBe(completed);
+  });
+
+  it('keeps fresher step updates when a slower GET arrives', () => {
+    const oldStep = step('step-1', 1, 'RUNNING');
+    const newStep = {
+      ...step('step-1', 1, 'COMPLETED'),
+      updatedAt: '2026-09-18T06:00:01.000Z',
+    };
+    const current = { ...task, steps: [newStep] };
+    expect(
+      reduceAiTaskStreamEvent(current, {
+        taskId: task.id,
+        type: 'snapshot',
+        data: { ...task, steps: [oldStep] },
+        emittedAt: 'now',
+      })?.steps,
+    ).toEqual([newStep]);
+  });
+
+  it('rejects a mismatched snapshot ID', () => {
+    expect(
+      reduceAiTaskStreamEvent(task, {
+        taskId: task.id,
+        type: 'snapshot',
+        data: { ...task, id: 'wrong-task' },
+        emittedAt: 'now',
+      }),
+    ).toBe(task);
+  });
+});

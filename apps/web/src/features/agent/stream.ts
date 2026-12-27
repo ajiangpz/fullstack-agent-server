@@ -30,14 +30,19 @@ export function reduceAiTaskStreamEvent(
   event: AiTaskStreamEvent,
 ): AiTask | undefined {
   if (event.type === 'snapshot') {
-    return isAiTask(event.data) ? event.data : current;
+    return isAiTask(event.data) && event.data.id === event.taskId
+      ? mergeAiTaskSnapshot(current, event.data)
+      : current;
   }
 
   if (!current || current.id !== event.taskId) return current;
+  if (isTerminal(current.status)) return current;
 
   if (event.type === 'step.created' || event.type === 'step.updated') {
     const step = event.data;
-    if (!isAgentStep(step)) return current;
+    if (!isAgentStep(step) || step.taskId !== current.id) return current;
+    const previous = current.steps.find((item) => item.id === step.id);
+    if (previous && preferCachedStep(previous, step)) return current;
 
     const steps = current.steps.filter((item) => item.id !== step.id);
     steps.push(step);
@@ -48,9 +53,57 @@ export function reduceAiTaskStreamEvent(
   return applyTaskPatch(current, event.data);
 }
 
+function isTerminal(status: AiTaskStatus): boolean {
+  return status === 'COMPLETED' || status === 'FAILED';
+}
+
+function preferCachedStep(current: AgentStep, next: AgentStep): boolean {
+  return (
+    current.updatedAt > next.updatedAt ||
+    (current.status !== 'RUNNING' && next.status === 'RUNNING')
+  );
+}
+
+/**
+ * Merge a durable GET/SSE snapshot with realtime state from the same task.
+ * A pending GET must not roll back a terminal event or a newer step patch.
+ */
+export function mergeAiTaskSnapshot(
+  current: AiTask | undefined,
+  next: AiTask,
+): AiTask {
+  if (!current || current.id !== next.id) return next;
+  if (isTerminal(current.status) && !isTerminal(next.status)) return current;
+
+  const latestTask =
+    isTerminal(next.status) || next.updatedAt >= current.updatedAt
+      ? next
+      : current;
+  const steps = new Map(next.steps.map((step) => [step.id, step]));
+  for (const step of current.steps) {
+    const incoming = steps.get(step.id);
+    if (!incoming || preferCachedStep(step, incoming)) {
+      steps.set(step.id, step);
+    }
+  }
+
+  return {
+    ...latestTask,
+    steps: [...steps.values()].sort(
+      (left, right) => left.sequence - right.sequence,
+    ),
+  };
+}
+
 function applyTaskPatch(current: AiTask, value: unknown): AiTask {
   if (typeof value !== 'object' || value === null) return current;
   const patch = value as Record<string, unknown>;
+  if (
+    typeof patch.updatedAt === 'string' &&
+    patch.updatedAt < current.updatedAt
+  ) {
+    return current;
+  }
   const next = { ...current };
 
   if (typeof patch.status === 'string' && isTaskStatus(patch.status)) {

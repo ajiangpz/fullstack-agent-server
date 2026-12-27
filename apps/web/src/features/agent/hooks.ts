@@ -1,20 +1,26 @@
 import { useEffect, useState } from 'react';
 import {
+  replaceEqualDeep,
   useMutation,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
 import { createAiTask, getAiTask, listAiTasks } from './api';
 import { streamAiTaskEvents } from './events-api';
-import { isTerminalTaskStatus } from './result';
-import { extractAnswerDelta, reduceAiTaskStreamEvent } from './stream';
+import { isTerminalTaskStatus, parseAiTaskResult } from './result';
+import {
+  startTaskStreamSession,
+  taskRefetchInterval,
+  type AiTaskStreamStatus,
+} from './realtime';
+import {
+  extractAnswerDelta,
+  mergeAiTaskSnapshot,
+  reduceAiTaskStreamEvent,
+} from './stream';
 import type { AiTask, AiTaskQuery } from './types';
 
-export type AiTaskStreamStatus =
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'fallback';
+export type { AiTaskStreamStatus } from './realtime';
 
 export function useCreateAiTask() {
   return useMutation({ mutationFn: createAiTask });
@@ -37,17 +43,20 @@ export function useAiTasks(query: AiTaskQuery) {
 
 export function useAiTask(
   taskId: string | null,
-  pollingEnabled = true,
+  streamStatus: AiTaskStreamStatus = 'idle',
 ) {
   return useQuery({
     queryKey: ['ai-task', taskId],
     queryFn: () => getAiTask(taskId as string),
     enabled: Boolean(taskId),
-    refetchInterval: (query) => {
-      if (!taskId || !pollingEnabled) return false;
-      const status = query.state.data?.status;
-      return status && isTerminalTaskStatus(status) ? false : 1_000;
-    },
+    refetchInterval: (query) =>
+      taskRefetchInterval(taskId, query.state.data?.status, streamStatus),
+    // A GET started before an SSE terminal event can resolve afterwards.
+    structuralSharing: (previous, next) =>
+      replaceEqualDeep(
+        previous,
+        mergeAiTaskSnapshot(previous as AiTask | undefined, next as AiTask),
+      ),
   });
 }
 
@@ -57,7 +66,7 @@ export function useAiTaskRealtime(
 ) {
   const queryClient = useQueryClient();
   const { status: streamStatus, streamedAnswer } = useAiTaskStream(taskId);
-  const taskQuery = useAiTask(taskId, streamStatus !== 'connected');
+  const taskQuery = useAiTask(taskId, streamStatus);
   const status = taskQuery.data?.status;
 
   useEffect(() => {
@@ -72,9 +81,19 @@ export function useAiTaskRealtime(
     void queryClient.invalidateQueries({
       queryKey: ['conversation', conversationId],
     });
-  }, [conversationId, queryClient, status]);
+  }, [conversationId, queryClient, status, taskId]);
 
-  return { ...taskQuery, streamStatus, streamedAnswer };
+  const finalAnswer =
+    status === 'COMPLETED'
+      ? parseAiTaskResult(taskQuery.data?.result ?? null)?.answer
+      : undefined;
+
+  // If streaming missed any deltas, the committed result is authoritative.
+  return {
+    ...taskQuery,
+    streamStatus,
+    streamedAnswer: finalAnswer ?? streamedAnswer,
+  };
 }
 
 interface AiTaskStreamState {
@@ -97,59 +116,22 @@ function useAiTaskStream(taskId: string | null): AiTaskStreamState {
       return;
     }
 
-    const controller = new AbortController();
-    let disposed = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const connect = async () => {
-      if (disposed) return;
-      setStatus('connecting');
-
-      try {
-        await streamAiTaskEvents(taskId, {
-          signal: controller.signal,
-          onOpen: () => {
-            if (!disposed) setStatus('connected');
-          },
-          onEvent: (event) => {
-            const delta = extractAnswerDelta(event);
-            if (delta) {
-              setStreamedAnswer((current) => current + delta);
-            }
-            queryClient.setQueryData<AiTask>(
-              ['ai-task', taskId],
-              (current) => reduceAiTaskStreamEvent(current, event),
-            );
-          },
-        });
-
-        if (disposed) return;
-
-        const current = queryClient.getQueryData<AiTask>([
-          'ai-task',
-          taskId,
-        ]);
-        if (current && isTerminalTaskStatus(current.status)) {
-          setStatus('idle');
-          return;
-        }
-      } catch {
-        if (disposed || controller.signal.aborted) return;
-      }
-
-      setStatus('fallback');
-      retryTimer = setTimeout(() => {
-        void connect();
-      }, 3_000);
-    };
-
-    void connect();
-
-    return () => {
-      disposed = true;
-      controller.abort();
-      if (retryTimer) clearTimeout(retryTimer);
-    };
+    return startTaskStreamSession({
+      taskId,
+      readTask: () => queryClient.getQueryData<AiTask>(['ai-task', taskId]),
+      subscribeTask: (listener) =>
+        queryClient.getQueryCache().subscribe(() => listener()),
+      open: (handlers) => streamAiTaskEvents(taskId, handlers),
+      onStatus: setStatus,
+      onEvent: (event) => {
+        const delta = extractAnswerDelta(event);
+        if (delta) setStreamedAnswer((current) => current + delta);
+        queryClient.setQueryData<AiTask>(
+          ['ai-task', taskId],
+          (current) => reduceAiTaskStreamEvent(current, event),
+        );
+      },
+    });
   }, [queryClient, taskId]);
 
   return { status, streamedAnswer };
