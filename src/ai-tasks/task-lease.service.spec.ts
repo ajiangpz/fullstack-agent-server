@@ -4,13 +4,20 @@ import { AiTaskEventBus } from './ai-task-event-bus';
 import { TaskLeaseService } from './task-lease.service';
 
 describe('TaskLeaseService', () => {
-  const prisma = { aiTask: { updateMany: jest.fn() } };
+  const prisma = {
+    aiTask: { updateMany: jest.fn() },
+    agentStep: { updateManyAndReturn: jest.fn() },
+    $transaction: jest.fn(),
+  };
   const events = { publish: jest.fn().mockResolvedValue(true) };
   let service: TaskLeaseService;
 
   beforeEach(() => {
     jest.clearAllMocks();
     events.publish.mockResolvedValue(true);
+    prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    prisma.agentStep.updateManyAndReturn.mockResolvedValue([]);
+
     service = new TaskLeaseService(
       prisma as unknown as PrismaService,
       events as unknown as AiTaskEventBus,
@@ -37,6 +44,30 @@ describe('TaskLeaseService', () => {
       'task.updated',
       expect.objectContaining({ status: 'PROCESSING' }),
     );
+  });
+
+  it('closes abandoned running steps only after acquiring the lease', async () => {
+    const step = { id: 'old-step', taskId: 'task-1', status: 'FAILED' };
+    prisma.aiTask.updateMany.mockResolvedValue({ count: 1 });
+    prisma.agentStep.updateManyAndReturn.mockResolvedValue([step]);
+    await service.acquire('task-1');
+
+    expect(prisma.agentStep.updateManyAndReturn).toHaveBeenCalledWith({
+      where: { taskId: 'task-1', status: 'RUNNING' },
+      data: {
+        status: 'FAILED',
+        completedAt: expect.any(Date),
+        errorMessage: 'Previous execution interrupted before step completion',
+      },
+    });
+    expect(events.publish).toHaveBeenCalledWith('task-1', 'step.updated', step);
+  });
+
+  it('does not close steps when another worker owns the lease', async () => {
+    prisma.aiTask.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.acquire('task-1')).resolves.toBeNull();
+    expect(prisma.agentStep.updateManyAndReturn).not.toHaveBeenCalled();
+    expect(events.publish).not.toHaveBeenCalled();
   });
 
   it('renews only the current ownership token', async () => {

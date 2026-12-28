@@ -30,27 +30,44 @@ export class TaskLeaseService {
   async acquire(taskId: string): Promise<TaskLease | null> {
     const now = new Date();
     const token = randomUUID();
-    const claim = await this.prisma.aiTask.updateMany({
-      where: {
-        id: taskId,
-        OR: [
-          { status: 'PENDING' },
-          { status: 'PROCESSING', leaseExpiresAt: { lt: now } },
-        ],
-      },
-      data: {
-        status: 'PROCESSING',
-        attempts: { increment: 1 },
-        lockedBy: this.workerId,
-        leaseToken: token,
-        leaseExpiresAt: new Date(now.getTime() + TaskLeaseService.timeoutMs),
-        startedAt: now,
-        completedAt: null,
-        errorMessage: null,
-      },
-    });
+    // Claim ownership and close abandoned trace rows in one transaction.
+    // A failed claim must never mark the live owner's steps as failed.
+    const abandonedSteps = await this.prisma.$transaction(async (tx) => {
+      const claim = await tx.aiTask.updateMany({
+        where: {
+          id: taskId,
+          OR: [
+            { status: 'PENDING' },
+            { status: 'PROCESSING', leaseExpiresAt: { lt: now } },
+          ],
+        },
+        data: {
+          status: 'PROCESSING',
+          attempts: { increment: 1 },
+          lockedBy: this.workerId,
+          leaseToken: token,
+          leaseExpiresAt: new Date(now.getTime() + TaskLeaseService.timeoutMs),
+          startedAt: now,
+          completedAt: null,
+          errorMessage: null,
+        },
+      });
+      if (claim.count !== 1) return null;
 
-    if (claim.count !== 1) return null;
+      return tx.agentStep.updateManyAndReturn({
+        where: { taskId, status: 'RUNNING' },
+        data: {
+          status: 'FAILED',
+          completedAt: now,
+          errorMessage: 'Previous execution interrupted before step completion',
+        },
+      });
+    });
+    if (abandonedSteps === null) return null;
+
+    for (const step of abandonedSteps) {
+      await this.events.publish(taskId, 'step.updated', step);
+    }
 
     await this.events.publish(taskId, 'task.updated', {
       status: 'PROCESSING',
