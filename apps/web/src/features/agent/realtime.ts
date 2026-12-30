@@ -37,13 +37,13 @@ export function startTaskStreamSession(
   const controller = new AbortController();
   let disposed = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let unsubscribe: (() => void) | undefined;
+  const subscription: { unsubscribe?: () => void } = {};
 
   const stop = () => {
     if (disposed) return;
     disposed = true;
     if (retryTimer !== null) clearTimeout(retryTimer);
-    unsubscribe?.();
+    subscription.unsubscribe?.();
     controller.abort();
   };
 
@@ -89,8 +89,8 @@ export function startTaskStreamSession(
 
   // Subscribe before opening: an initial query or periodic GET may settle the
   // task at any moment, independently of whether SSE emits a terminal event.
-  unsubscribe = options.subscribeTask(stopIfTerminal);
-  if (disposed) unsubscribe();
+  subscription.unsubscribe = options.subscribeTask(stopIfTerminal);
+  if (disposed) subscription.unsubscribe();
   else void connect();
   return stop;
 }
