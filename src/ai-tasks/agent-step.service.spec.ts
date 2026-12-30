@@ -10,6 +10,7 @@ import { LeaseLostError } from './task-lease.service';
 
 describe('AgentStepService', () => {
   const tx = {
+    $queryRaw: jest.fn(),
     agentStep: {
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -38,7 +39,7 @@ describe('AgentStepService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    tx.aiTask.findFirst.mockResolvedValue({ id: 'task-1' });
+    tx.$queryRaw.mockResolvedValue([{ id: 'task-1' }]);
     events.publish.mockResolvedValue(true);
     service = new AgentStepService(
       prisma as unknown as PrismaService,
@@ -50,10 +51,11 @@ describe('AgentStepService', () => {
     tx.agentStep.findFirst.mockResolvedValue({ sequence: 2 });
     tx.agentStep.create.mockResolvedValue({ id: 'step-3' });
     await service.createRunning(ownership, AgentStepType.MODEL_CALL);
-    expect(tx.aiTask.findFirst).toHaveBeenCalledWith({
-      where: { id: 'task-1', leaseToken: 'token-1', status: 'PROCESSING' },
-      select: { id: true },
-    });
+    expect(tx.$queryRaw).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.stringContaining('FOR UPDATE')]),
+      'task-1',
+      'token-1',
+    );
     expect(tx.agentStep.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ taskId: 'task-1', sequence: 3 }),
     });
@@ -63,7 +65,7 @@ describe('AgentStepService', () => {
   });
 
   it('stops writes after ownership is lost', async () => {
-    tx.aiTask.findFirst.mockResolvedValue(null);
+    tx.$queryRaw.mockResolvedValue([]);
     await expect(
       service.createRunning(ownership, AgentStepType.MODEL_CALL),
     ).rejects.toBeInstanceOf(LeaseLostError);
