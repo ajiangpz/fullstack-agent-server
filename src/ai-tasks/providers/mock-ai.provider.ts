@@ -53,10 +53,10 @@ export class MockAiProvider implements AiProvider {
     return response;
   }
 
-  async generateKeyPoints(): Promise<AiKeyPointsResponse> {
-    return {
+  generateKeyPoints(): Promise<AiKeyPointsResponse> {
+    return Promise.resolve({
       model: 'mock',
       keyPoints: ['已完成工具调用'],
-    };
+    });
   }
 }

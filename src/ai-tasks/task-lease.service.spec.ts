@@ -15,7 +15,9 @@ describe('TaskLeaseService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     events.publish.mockResolvedValue(true);
-    prisma.$transaction.mockImplementation((callback) => callback(prisma));
+    prisma.$transaction.mockImplementation(
+      (callback: (tx: typeof prisma) => unknown) => callback(prisma),
+    );
     prisma.agentStep.updateManyAndReturn.mockResolvedValue([]);
 
     service = new TaskLeaseService(
