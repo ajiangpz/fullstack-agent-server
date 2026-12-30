@@ -208,14 +208,18 @@ export class AgentStepService {
   }
 
   private async assertOwnership(
-    tx: Pick<PrismaService, 'aiTask'>,
+    tx: Pick<PrismaService, '$queryRaw'>,
     ownership: Ownership,
   ): Promise<void> {
     const token = 'token' in ownership ? ownership.token : ownership.leaseToken;
-    const task = await tx.aiTask.findFirst({
-      where: { id: ownership.taskId, leaseToken: token, status: 'PROCESSING' },
-      select: { id: true },
-    });
-    if (!task) throw new LeaseLostError();
+    // Hold the task row until this transaction commits. A replacement worker
+    // cannot acquire a new lease between the ownership check and trace writes.
+    const tasks = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM ai_tasks
+      WHERE id = ${ownership.taskId} AND "leaseToken" = ${token}::uuid
+        AND status = 'PROCESSING'
+      FOR UPDATE
+    `;
+    if (tasks.length !== 1) throw new LeaseLostError();
   }
 }

@@ -151,11 +151,9 @@ describe('AgentService', () => {
       keyPoints: [],
     });
 
-    expect(events.publish).toHaveBeenCalledWith(
-      'task-1',
-      'answer.delta',
-      { delta: 'plain answer' },
-    );
+    expect(events.publish).toHaveBeenCalledWith('task-1', 'answer.delta', {
+      delta: 'plain answer',
+    });
     expect(agentSteps.failStep).toHaveBeenCalledWith(
       'metadata',
       context,

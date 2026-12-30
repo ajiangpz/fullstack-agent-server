@@ -101,7 +101,7 @@ describe('durable task reconciliation', () => {
     const dispose = f.start();
     expect(f.status.mock.lastCall).toEqual(['connected']);
 
-    const handlers = f.open.mock.calls[0]![0];
+    const handlers = f.open.mock.calls[0][0];
     expect(handlers.signal.aborted).toBe(false);
     f.publishSnapshot(completed);
     expect(f.current()).toEqual(completed);
@@ -123,14 +123,17 @@ describe('durable task reconciliation', () => {
   it('retries after EOF, uses only the same task, and stops retrying once GET settles', async () => {
     vi.useFakeTimers();
     const f = fixture();
-    f.open.mockImplementation(async ({ onOpen }) => onOpen());
+    f.open.mockImplementation(({ onOpen }) => {
+      onOpen();
+      return Promise.resolve();
+    });
     const dispose = f.start();
     await vi.advanceTimersByTimeAsync(0);
     expect(f.status.mock.lastCall).toEqual(['fallback']);
 
     await vi.advanceTimersByTimeAsync(3_000);
     expect(f.open).toHaveBeenCalledTimes(2);
-    const handlers = f.open.mock.calls[1]![0];
+    const handlers = f.open.mock.calls[1][0];
     handlers.onEvent(event('answer.delta', { delta: 'wrong' }, 'task-other'));
     expect(f.accepted).not.toHaveBeenCalled();
 
@@ -148,7 +151,7 @@ describe('durable task reconciliation', () => {
       return new Promise<void>(() => {});
     });
     const dispose = f.start();
-    const handlers = f.open.mock.calls[0]![0];
+    const handlers = f.open.mock.calls[0][0];
     handlers.onEvent(event('task.completed', completed));
     expect(handlers.signal.aborted).toBe(true);
     expect(f.current()?.status).toBe('COMPLETED');
@@ -166,11 +169,31 @@ describe('durable task reconciliation', () => {
     dispose();
   });
 
+  it('cleans up when subscription synchronously reports terminal state', () => {
+    const unsubscribe = vi.fn();
+    const open = vi.fn<Parameters<typeof startTaskStreamSession>[0]['open']>();
+    const dispose = startTaskStreamSession({
+      taskId: processing.id,
+      readTask: () => completed,
+      subscribeTask: (listener) => {
+        listener();
+        return unsubscribe;
+      },
+      open,
+      onStatus: vi.fn(),
+      onEvent: vi.fn(),
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    dispose();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores callbacks from an obsolete stream after task switches/unmount', () => {
     const f = fixture();
     f.open.mockImplementation(() => new Promise<void>(() => {}));
     const dispose = f.start();
-    const handlers = f.open.mock.calls[0]![0];
+    const handlers = f.open.mock.calls[0][0];
     dispose();
     handlers.onOpen();
     handlers.onEvent(event('answer.delta', { delta: 'old task' }));

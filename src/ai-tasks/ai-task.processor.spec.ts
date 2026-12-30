@@ -25,7 +25,9 @@ describe('AiTaskProcessor', () => {
       attemptsMade,
       opts: { attempts: 3 },
       moveToDelayed: jest.fn().mockResolvedValue(undefined),
-    }) as Job<{ taskId: string }, void, string>;
+    }) as Omit<Job<{ taskId: string }, void, string>, 'moveToDelayed'> & {
+      moveToDelayed: jest.Mock;
+    };
 
   beforeEach(() => {
     jest.clearAllMocks();
