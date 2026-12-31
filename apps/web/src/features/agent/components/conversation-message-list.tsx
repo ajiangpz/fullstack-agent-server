@@ -15,9 +15,7 @@ export function ConversationMessageList({
 }) {
   const { t } = useTranslation();
   const ordered = sortConversationMessages(messages);
-  const rendered = temporaryMessage
-    ? [...ordered, temporaryMessage]
-    : ordered;
+  const rendered = temporaryMessage ? [...ordered, temporaryMessage] : ordered;
 
   if (rendered.length === 0) {
     return (
@@ -35,7 +33,11 @@ export function ConversationMessageList({
 
         if (isUser) {
           return (
-            <div key={message.id} className="flex justify-end">
+            <div
+              key={message.id}
+              data-conversation-message-id={message.id}
+              className="flex justify-end"
+            >
               <article className="max-w-[88%] rounded-3xl bg-zinc-800 px-4 py-3 text-zinc-100 sm:max-w-[78%]">
                 <span className="sr-only">{t('conversation.user')}</span>
                 <MarkdownMessage content={message.content} />
@@ -47,6 +49,7 @@ export function ConversationMessageList({
         return (
           <article
             key={message.id}
+            data-conversation-message-id={message.id}
             className="flex w-full gap-3 text-zinc-200"
           >
             <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-zinc-800 bg-zinc-900 text-[10px] font-semibold text-cyan-300">

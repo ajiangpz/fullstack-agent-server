@@ -310,6 +310,9 @@ export const en = {
   'conversation.empty': 'Start a conversation with the Network Agent.',
   'conversation.user': 'You',
   'conversation.agent': 'Agent',
+  'conversation.loadOlder': 'Load older messages',
+  'conversation.loadingOlder': 'Loading older messages…',
+  'conversation.retryOlder': 'Retry loading older messages',
   'conversation.loading': 'Loading conversation…',
   'conversation.busy':
     'Agent is working. Wait for this task to finish before sending another message.',

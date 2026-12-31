@@ -292,6 +292,9 @@ export const zhCN = {
   'conversation.empty': '向 Network Agent 发送第一条消息。',
   'conversation.user': '你',
   'conversation.agent': 'Agent',
+  'conversation.loadOlder': '加载更早的消息',
+  'conversation.loadingOlder': '正在加载更早的消息…',
+  'conversation.retryOlder': '重试加载更早的消息',
   'conversation.loading': '正在加载会话…',
   'conversation.busy':
     'Agent 正在执行，请等待当前任务结束后再发送下一条消息。',

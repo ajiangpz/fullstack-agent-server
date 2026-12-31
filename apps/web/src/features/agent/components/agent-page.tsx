@@ -12,18 +12,16 @@ import {
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { Button } from '@/components/ui/button';
 import { useTranslation } from '@/i18n/use-translation';
 import type { TranslationKey } from '@/i18n/types';
 import { translateValidationMessage } from '@/i18n/validation';
 import { ApiError } from '@/lib/api-client';
+import { captureHistoryAnchor, restoreHistoryAnchor } from '../history-anchor';
 import { createAiTaskPayload } from '../conversation';
-import {
-  useConversation,
-  useCreateConversation,
-} from '../conversation-hooks';
+import { useConversation, useCreateConversation } from '../conversation-hooks';
 import { useActiveConversationStore } from '../conversation-store';
 import { useAiTaskRealtime, useCreateAiTask } from '../hooks';
 import { agentPromptSchema, type AgentPromptInput } from '../schema';
@@ -104,6 +102,11 @@ export function AgentPage() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesViewportRef = useRef<HTMLDivElement | null>(null);
   const shouldAutoScrollRef = useRef(true);
+  const historyAnchorRef = useRef<{
+    id: string;
+    messageId: string;
+    offset: number;
+  } | null>(null);
 
   const createConversationMutation = useCreateConversation();
   const createTaskMutation = useCreateAiTask();
@@ -161,6 +164,41 @@ export function AgentPage() {
 
   const hasConversation = messages.length > 0 || Boolean(temporaryMessage);
 
+  async function loadOlderMessages() {
+    const viewport = messagesViewportRef.current;
+    if (
+      !viewport ||
+      !activeConversationId ||
+      conversationQuery.isFetching ||
+      !conversationQuery.hasNextPage
+    )
+      return;
+    shouldAutoScrollRef.current = false;
+    const anchor = captureHistoryAnchor(viewport);
+    historyAnchorRef.current = anchor
+      ? { id: activeConversationId, ...anchor }
+      : null;
+    await conversationQuery.fetchNextPage();
+  }
+
+  useLayoutEffect(() => {
+    const anchor = historyAnchorRef.current;
+    const viewport = messagesViewportRef.current;
+    if (!anchor || !viewport || conversationQuery.isFetching) return;
+    historyAnchorRef.current = null;
+    if (
+      anchor.id === activeConversationId &&
+      !conversationQuery.isFetchNextPageError
+    ) {
+      restoreHistoryAnchor(viewport, anchor);
+    }
+  }, [
+    activeConversationId,
+    messages.length,
+    conversationQuery.isFetching,
+    conversationQuery.isFetchNextPageError,
+  ]);
+
   useEffect(() => {
     const viewport = messagesViewportRef.current;
     if (!viewport || !shouldAutoScrollRef.current) return;
@@ -207,6 +245,7 @@ export function AgentPage() {
   });
 
   function startNewConversation() {
+    historyAnchorRef.current = null;
     clearActiveConversation();
     setTaskId(null);
     setSubmitError(null);
@@ -256,7 +295,7 @@ export function AgentPage() {
 
       <div
         ref={messagesViewportRef}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
         onScroll={(event) => {
           const element = event.currentTarget;
           const distanceFromBottom =
@@ -271,7 +310,9 @@ export function AgentPage() {
           </div>
         ) : null}
 
-        {activeConversationId && conversationQuery.isError ? (
+        {activeConversationId &&
+        conversationQuery.isError &&
+        !conversationQuery.data ? (
           <div className="flex min-h-72 items-center justify-center px-5 py-16 text-center text-sm text-red-300">
             {conversationQuery.error instanceof Error
               ? conversationQuery.error.message
@@ -311,12 +352,33 @@ export function AgentPage() {
         ) : null}
 
         {!conversationQuery.isLoading &&
-        !conversationQuery.isError &&
+        (!conversationQuery.isError || conversationQuery.data) &&
         hasConversation ? (
-          <ConversationMessageList
-            messages={messages}
-            temporaryMessage={temporaryMessage}
-          />
+          <>
+            {conversationQuery.hasNextPage ? (
+              <div className="flex justify-center pt-4">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={conversationQuery.isFetching}
+                  onClick={() => void loadOlderMessages()}
+                >
+                  {t(
+                    conversationQuery.isFetchingNextPage
+                      ? 'conversation.loadingOlder'
+                      : conversationQuery.isFetchNextPageError
+                        ? 'conversation.retryOlder'
+                        : 'conversation.loadOlder',
+                  )}
+                </Button>
+              </div>
+            ) : null}
+            <ConversationMessageList
+              messages={messages}
+              temporaryMessage={temporaryMessage}
+            />
+          </>
         ) : null}
 
         {task ? (
