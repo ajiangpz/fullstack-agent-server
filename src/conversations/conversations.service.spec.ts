@@ -124,7 +124,9 @@ describe('ConversationsService', () => {
         (row) => row.sequence,
       ),
     ).toEqual(Array.from({ length: 45 }, (_, i) => i + 1));
-    const lastQuery: unknown = prisma.conversation.findFirst.mock.lastCall?.[0];
+    const lastQuery = (
+      prisma.conversation.findFirst.mock.lastCall as unknown[] | undefined
+    )?.[0];
     expect(lastQuery).toHaveProperty('where', {
       id: 'conv-1',
       ownerId: user.id,
@@ -147,8 +149,9 @@ describe('ConversationsService', () => {
     });
     const legacy = await service.getMessages('conv-1', user);
     expect(legacy).not.toHaveProperty('pagination');
-    const legacyQuery: unknown =
-      prisma.conversation.findFirst.mock.lastCall?.[0];
+    const legacyQuery = (
+      prisma.conversation.findFirst.mock.lastCall as unknown[] | undefined
+    )?.[0];
     expect(legacyQuery).toHaveProperty('select.messages.orderBy', {
       sequence: 'asc',
     });
