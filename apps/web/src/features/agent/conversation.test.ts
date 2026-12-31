@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createAiTaskPayload,
   sortConversationMessages,
+  mergeConversationPages,
 } from './conversation';
 import type { ConversationMessage } from './types';
 
@@ -40,4 +41,32 @@ describe('conversation helpers', () => {
       prompt: 'hello',
     });
   });
+});
+
+it('merges latest and older pages without duplicate IDs or stale task state', () => {
+  const row = (sequence: number): ConversationMessage => ({
+    ...baseMessage,
+    id: String(sequence),
+    role: 'USER',
+    sequence,
+  });
+  const conversation = { id: 'conv', busy: true, createdAt: '', updatedAt: '' };
+  const newest = {
+    conversation,
+    activeTaskId: 'task-new',
+    messages: [row(3), row(4)],
+    pagination: { hasMore: true, nextCursor: 3 },
+  };
+  const older = {
+    ...newest,
+    conversation: { ...conversation, busy: false },
+    activeTaskId: null,
+    messages: [row(1), row(2), row(3)],
+    pagination: { hasMore: false, nextCursor: null },
+  };
+  const result = mergeConversationPages([newest, older]);
+  expect(result?.messages.map((row) => row.sequence)).toEqual([1, 2, 3, 4]);
+  expect(result?.activeTaskId).toBe('task-new');
+  expect(result?.conversation.busy).toBe(true);
+  expect(mergeConversationPages([])).toBeUndefined();
 });

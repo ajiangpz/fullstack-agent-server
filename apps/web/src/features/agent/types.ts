@@ -46,6 +46,10 @@ export interface ConversationMessagesResult {
   activeTaskId: string | null;
 }
 
+export interface ConversationMessagesPage extends ConversationMessagesResult {
+  pagination: { hasMore: boolean; nextCursor: number | null };
+}
+
 export type CreateConversationResponse = ConversationSummary;
 
 export interface CreateAiTaskInput {

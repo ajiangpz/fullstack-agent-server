@@ -1,8 +1,17 @@
-import { Controller, Get, Param, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { AuthenticatedUser } from '../auth/jwt-auth.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
+import { QueryConversationMessagesDto } from './query-conversation-messages.dto';
 import { ConversationsService } from './conversations.service';
 
 @ApiTags('conversations')
@@ -22,8 +31,9 @@ export class ConversationsController {
   @Get(':id/messages')
   messages(
     @Param('id') id: string,
+    @Query() query: QueryConversationMessagesDto,
     @Req() request: { user: AuthenticatedUser },
   ) {
-    return this.conversations.getMessages(id, request.user);
+    return this.conversations.getMessages(id, request.user, query);
   }
 }

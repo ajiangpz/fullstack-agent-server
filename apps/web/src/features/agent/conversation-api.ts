@@ -1,6 +1,6 @@
 import { apiRequest } from '@/lib/api-client';
 import type {
-  ConversationMessagesResult,
+  ConversationMessagesPage,
   CreateConversationResponse,
 } from './types';
 
@@ -10,8 +10,13 @@ export function createConversation() {
   });
 }
 
-export function getConversationMessages(id: string) {
-  return apiRequest<ConversationMessagesResult>(
-    `/conversations/${encodeURIComponent(id)}/messages`,
+export function getConversationMessages(
+  id: string,
+  before: number | null = null,
+) {
+  const query = new URLSearchParams({ limit: '20' });
+  if (before !== null) query.set('before', String(before));
+  return apiRequest<ConversationMessagesPage>(
+    `/conversations/${encodeURIComponent(id)}/messages?${query}`,
   );
 }
